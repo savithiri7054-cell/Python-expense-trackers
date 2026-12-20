@@ -1,0 +1,320 @@
+Personal_Expense_Tracker_Capstone.ipynb
+Personal_Expense_Tracker_Capstone.ipynb_
+Personal Expense Tracker – Python Capstone Project
+Technologies: Python, SQLite, Streamlit, Pandas
+Goal: Build an expense management application with add, view, update, delete, analysis and CSV export features.
+
+Run the cells from top to bottom. This notebook creates the project files and tests the database logic. The Streamlit web app is launched in the final section.
+
+1. Install required packages
+
+[ ]
+!pip -q install streamlit pandas
+2. Create the project folder
+
+[ ]
+from pathlib import Path
+import os
+
+PROJECT_DIR = Path("/content/Personal_Expense_Tracker")
+PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+
+print("Project folder:", PROJECT_DIR)
+3. Create the SQLite database module (db.py)
+
+[ ]
+%%writefile /content/Personal_Expense_Tracker/db.py
+import sqlite3
+from pathlib import Path
+
+DB_PATH = Path(file).with_name("expenses.db")
+
+def get_connection():
+return sqlite3.connect(DB_PATH)
+
+def create_table():
+with get_connection() as conn:
+conn.execute("""
+CREATE TABLE IF NOT EXISTS expenses (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+title TEXT NOT NULL,
+amount REAL NOT NULL CHECK(amount > 0),
+category TEXT NOT NULL,
+date TEXT NOT NULL
+)
+""")
+
+def add_expense(title, amount, category, expense_date):
+with get_connection() as conn:
+conn.execute(
+"INSERT INTO expenses (title, amount, category, date) VALUES (?, ?, ?, ?)",
+(title, amount, category, expense_date)
+)
+
+def get_expenses():
+with get_connection() as conn:
+return conn.execute(
+"SELECT id, title, amount, category, date FROM expenses ORDER BY date DESC, id DESC"
+).fetchall()
+
+def update_expense(expense_id, title, amount, category, expense_date):
+with get_connection() as conn:
+conn.execute("""
+UPDATE expenses
+SET title = ?, amount = ?, category = ?, date = ?
+WHERE id = ?
+""", (title, amount, category, expense_date, expense_id))
+
+def delete_expense(expense_id):
+with get_connection() as conn:
+conn.execute("DELETE FROM expenses WHERE id = ?", (expense_id,))
+
+4. Create the Streamlit application (app.py)
+
+[ ]
+%%writefile /content/Personal_Expense_Tracker/app.py
+import logging
+from datetime import date
+
+import pandas as pd
+import streamlit as st
+
+from db import create_table, add_expense, get_expenses, update_expense, delete_expense
+
+logging.basicConfig(
+filename="app.log",
+level=logging.INFO,
+format="%(asctime)s %(levelname)s %(message)s"
+)
+
+st.set_page_config(page_title="Personal Expense Tracker", page_icon="💰", layout="wide")
+create_table()
+
+st.title("💰 Personal Expense Tracker")
+st.caption("Record, manage and understand your daily expenses.")
+
+CATEGORIES = ["Food", "Travel", "Shopping", "Education", "Bills", "Health", "Other"]
+
+with st.expander("➕ Add a new expense", expanded=True):
+with st.form("add_expense_form", clear_on_submit=True):
+title = st.text_input("Description")
+amount = st.number_input("Amount (₹)", min_value=0.01, step=10.0, format="%.2f")
+category = st.selectbox("Category", CATEGORIES)
+expense_date = st.date_input("Date", value=date.today())
+submitted = st.form_submit_button("Add expense", type="primary")
+
+if submitted:  
+        if not title.strip():  
+            st.error("Please enter an expense description.")  
+        else:  
+            try:  
+                add_expense(title.strip(), float(amount), category, str(expense_date))  
+                logging.info("Added expense: %s", title.strip())  
+                st.success("Expense added successfully.")  
+                st.rerun()  
+            except Exception as exc:  
+                logging.exception("Could not add expense")  
+                st.error(f"Could not save the expense: {exc}")
+
+st.divider()
+st.subheader("📊 Expense overview")
+records = get_expenses()
+
+if records:
+df = pd.DataFrame(records, columns=["ID", "Description", "Amount", "Category", "Date"])
+total = float(df["Amount"].sum())
+c1, c2, c3 = st.columns(3)
+c1.metric("Total expenses", f"₹{total:,.2f}")
+c2.metric("Number of expenses", len(df))
+c3.metric("Average expense", f"₹{df['Amount'].mean():,.2f}")
+
+st.subheader("All expense records")  
+st.dataframe(df, use_container_width=True, hide_index=True)  
+
+left, right = st.columns(2)  
+with left:  
+    st.subheader("Category-wise spending")  
+    category_totals = df.groupby("Category")["Amount"].sum().sort_values(ascending=False)  
+    st.bar_chart(category_totals)  
+with right:  
+    st.subheader("Spending distribution")  
+    st.write(category_totals)  
+
+st.download_button(  
+    "⬇️ Download CSV report",  
+    data=df.to_csv(index=False).encode("utf-8"),  
+    file_name="expense_report.csv",  
+    mime="text/csv"  
+)  
+
+st.divider()  
+st.subheader("✏️ Update an expense")  
+ids = df["ID"].tolist()  
+chosen_id = st.selectbox("Choose expense ID to update", ids, key="update_id")  
+current = df.loc[df["ID"] == chosen_id].iloc[0]  
+
+with st.form("update_expense_form"):  
+    new_title = st.text_input("Description", value=str(current["Description"]))  
+    new_amount = st.number_input(  
+        "Amount (₹)", min_value=0.01, value=float(current["Amount"]), step=10.0  
+    )  
+    current_category = str(current["Category"])  
+    category_index = CATEGORIES.index(current_category) if current_category in CATEGORIES else 0  
+    new_category = st.selectbox("Category", CATEGORIES, index=category_index)  
+    new_date = st.date_input("Date", value=date.fromisoformat(str(current["Date"])))  
+    update_clicked = st.form_submit_button("Save changes")  
+
+    if update_clicked:  
+        if not new_title.strip():  
+            st.error("Description cannot be empty.")  
+        else:  
+            try:  
+                update_expense(  
+                    int(chosen_id), new_title.strip(), float(new_amount),  
+                    new_category, str(new_date)  
+                )  
+                logging.info("Updated expense ID: %s", chosen_id)  
+                st.success("Expense updated.")  
+                st.rerun()  
+            except Exception as exc:  
+                logging.exception("Could not update expense")  
+                st.error(f"Update failed: {exc}")  
+
+st.divider()  
+st.subheader("🗑️ Delete an expense")  
+delete_id = st.selectbox("Choose expense ID to delete", ids, key="delete_id")  
+confirm_delete = st.checkbox("I confirm that I want to delete this record.")  
+if st.button("Delete selected expense", disabled=not confirm_delete):  
+    try:  
+        delete_expense(int(delete_id))  
+        logging.info("Deleted expense ID: %s", delete_id)  
+        st.success("Expense deleted.")  
+        st.rerun()  
+    except Exception as exc:  
+        logging.exception("Could not delete expense")  
+        st.error(f"Delete failed: {exc}")
+
+else:
+st.info("No expenses yet. Add your first expense above.")
+
+st.caption("Python Capstone Project | Python • Streamlit • SQLite • Pandas")
+
+5. Create project documentation (README.md)
+
+[ ]
+%%writefile /content/Personal_Expense_Tracker/README.md
+
+Personal Expense Tracker
+
+Project Overview
+
+Personal Expense Tracker is a Python web application for recording, managing and analysing daily expenses.
+
+Technologies
+
+- Python
+- Streamlit
+- SQLite
+- Pandas
+
+Features
+
+- Add, view, update and delete expense records (CRUD)
+- Store records in an SQLite database
+- Calculate total and average expenses
+- View category-wise spending
+- Export expense records as a CSV file
+- Input validation, exception handling and logging
+
+Project Structure
+
+- app.py – Streamlit user interface and application logic
+- db.py – SQLite database operations
+- expenses.db – Created automatically when the app runs
+- app.log – Application log file, created when events are logged
+- requirements.txt – Required Python packages
+
+Run Locally
+
+1. Install Python 3.10 or later.
+2. Install dependencies: pip install -r requirements.txt
+3. Start the application: streamlit run app.py
+4. Open the local URL shown in the terminal.
+
+Database Schema
+
+expenses table:
+
+- id: integer primary key
+- title: expense description
+- amount: expense amount
+- category: expense category
+- date: expense date
+
+Author
+
+Python Capstone Project
+
+6. Create the requirements and Git ignore files
+
+[ ]
+%%writefile /content/Personal_Expense_Tracker/requirements.txt
+streamlit
+pandas
+
+%%writefile /content/Personal_Expense_Tracker/.gitignore
+pycache/
+*.pyc
+expenses.db
+app.log
+.streamlit/secrets.toml
+
+7. Test the database functions
+
+[ ]
+import sys
+sys.path.insert(0, str(PROJECT_DIR))
+
+from db import create_table, add_expense, get_expenses, update_expense, delete_expense
+
+create_table()
+
+Add a sample record only if the database is empty
+
+if not get_expenses():
+add_expense("Sample grocery expense", 250.00, "Food", "2026-12-20")
+
+print("Database test records:")
+for row in get_expenses():
+print(row)
+
+print("\nDatabase setup and read test completed.")
+8. Check project files
+
+[ ]
+for path in sorted(PROJECT_DIR.iterdir()):
+print(path.name)
+9. Download the project folder as a ZIP
+Run this cell to download the source files. Upload the extracted files to a GitHub repository later.
+
+[ ]
+import shutil
+from google.colab import files
+
+zip_path = shutil.make_archive(
+"/content/Personal_Expense_Tracker",
+"zip",
+root_dir="/content",
+base_dir="Personal_Expense_Tracker"
+)
+print("Created:", zip_path)
+files.download(zip_path)
+10. Run the Streamlit app in Colab
+This starts the app process. To access it from a browser, use a supported preview or tunnel method. For the public deployment required by the internship, deploy the GitHub repository with Streamlit Community Cloud after uploading the project files.
+
+streamlit run app.py
+Important: The SQLite database in a Colab runtime is temporary and can be lost when the runtime resets. For a deployed app, use persistent storage if you need records to remain available.
+
+Colab paid products
+
+Cancel contracts here
